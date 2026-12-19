@@ -12,30 +12,31 @@ from contextlib import contextmanager
 
 import psycopg
 from psycopg.rows import dict_row
-
 from vercel import blob
 
 from fastapi import (
-    FastAPI, UploadFile, File, Form,
-    Request, HTTPException, Depends
+    FastAPI,
+    UploadFile,
+    File,
+    Form,
+    Request,
+    HTTPException,
+    Depends,
 )
-from fastapi.responses import (
-    Response, RedirectResponse, JSONResponse
-)
+from fastapi.responses import Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 
-# =====================================================
-# CONFIG
-# =====================================================
+# =========================================================
+# CONFIGURATION
+# =========================================================
 
 BACKEND_DIR = Path(__file__).resolve().parent
 ADMIN_DIR = BACKEND_DIR.parent
 
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
-
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
 MAX_UPLOAD_SIZE = 4 * 1024 * 1024
@@ -52,32 +53,36 @@ ALLOWED_EXTENSIONS = {
 }
 
 BLOCKED_NAMES = {
-    ".env", ".git", "__pycache__", "node_modules"
+    ".env",
+    ".git",
+    "__pycache__",
+    "node_modules",
 }
 
 if os.getenv("VERCEL") and not SESSION_SECRET:
     raise RuntimeError("SESSION_SECRET is missing")
 
 if not (ADMIN_DIR / "index.html").is_file():
-    raise RuntimeError("Admin index.html not found")
-
+    raise RuntimeError(
+        f"Admin index.html not found: {ADMIN_DIR}"
+    )
 
 app = FastAPI(
     title="VEXORYN STUDIOS Admin API",
-    version="3.0.0"
+    version="4.0.0"
 )
 
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET or "local-development-only-secret",
     same_site="lax",
-    https_only=bool(os.getenv("VERCEL"))
+    https_only=bool(os.getenv("VERCEL")),
 )
 
 
-# =====================================================
+# =========================================================
 # DATABASE
-# =====================================================
+# =========================================================
 
 _schema_ready = False
 
@@ -86,15 +91,27 @@ _schema_ready = False
 def database():
     if not DATABASE_URL:
         raise HTTPException(
-            503,
-            "DATABASE_URL is not configured"
+            status_code=503,
+            detail="DATABASE_URL is not configured"
         )
 
-    with psycopg.connect(
-        DATABASE_URL,
-        row_factory=dict_row
-    ) as connection:
-        yield connection
+    try:
+        with psycopg.connect(
+            DATABASE_URL,
+            row_factory=dict_row,
+            connect_timeout=10
+        ) as connection:
+            yield connection
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        print("DATABASE ERROR:", str(error))
+        raise HTTPException(
+            status_code=503,
+            detail="Database connection failed"
+        )
 
 
 def init_database():
@@ -118,7 +135,8 @@ def init_database():
             CREATE TABLE IF NOT EXISTS project_files (
                 id BIGSERIAL PRIMARY KEY,
                 project_id TEXT NOT NULL
-                    REFERENCES projects(id) ON DELETE CASCADE,
+                    REFERENCES projects(id)
+                    ON DELETE CASCADE,
                 file_path TEXT NOT NULL,
                 blob_url TEXT NOT NULL,
                 content_type TEXT NOT NULL,
@@ -130,11 +148,18 @@ def init_database():
 
 
 def get_project(project_id):
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id):
+        raise HTTPException(404, "Project not found")
+
     init_database()
 
     with database() as db:
         project = db.execute(
-            "SELECT * FROM projects WHERE id = %s",
+            """
+            SELECT *
+            FROM projects
+            WHERE id = %s
+            """,
             (project_id,)
         ).fetchone()
 
@@ -144,30 +169,35 @@ def get_project(project_id):
     return project
 
 
-# =====================================================
-# AUTH
-# =====================================================
+# =========================================================
+# AUTHENTICATION
+# =========================================================
 
 def require_admin(request: Request):
     if not request.session.get("admin"):
-        raise HTTPException(401, "Authentication required")
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required"
+        )
+
     return True
 
 
 @app.post("/api/login")
 async def login(request: Request):
+
     if not ADMIN_PASSWORD:
         raise HTTPException(
-            503,
-            "ADMIN_PASSWORD is not configured"
+            status_code=503,
+            detail="ADMIN_PASSWORD is not configured"
         )
 
     try:
-        content_type = request.headers.get(
+        content_type_header = request.headers.get(
             "content-type", ""
         )
 
-        if "application/json" in content_type:
+        if "application/json" in content_type_header:
             data = await request.json()
         else:
             data = await request.form()
@@ -175,27 +205,43 @@ async def login(request: Request):
         password = str(data.get("password", ""))
 
     except Exception:
-        raise HTTPException(400, "Invalid login request")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid login request"
+        )
 
     if not secrets.compare_digest(
-        password, ADMIN_PASSWORD
+        password,
+        ADMIN_PASSWORD
     ):
-        raise HTTPException(401, "Incorrect password")
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect password"
+        )
 
     request.session.clear()
     request.session["admin"] = True
 
-    return {"success": True}
+    return {
+        "success": True,
+        "message": "Login successful"
+    }
 
 
 @app.post("/api/logout")
 async def logout(request: Request):
+
     request.session.clear()
-    return {"success": True}
+
+    return {
+        "success": True,
+        "message": "Logged out"
+    }
 
 
 @app.get("/api/me")
-async def me(request: Request):
+async def current_admin(request: Request):
+
     return {
         "authenticated": bool(
             request.session.get("admin")
@@ -203,11 +249,12 @@ async def me(request: Request):
     }
 
 
-# =====================================================
-# FILE HELPERS
-# =====================================================
+# =========================================================
+# FILE VALIDATION
+# =========================================================
 
 def validate_path(filename):
+
     if not filename:
         raise HTTPException(400, "Empty filename")
 
@@ -215,10 +262,13 @@ def validate_path(filename):
     path = PurePosixPath(normalized)
 
     if path.is_absolute():
-        raise HTTPException(400, "Absolute paths forbidden")
+        raise HTTPException(
+            400,
+            "Absolute paths are forbidden"
+        )
 
     if any(part in ("", "..") for part in path.parts):
-        raise HTTPException(400, "Invalid path")
+        raise HTTPException(400, "Invalid file path")
 
     if any(
         part.lower() in BLOCKED_NAMES
@@ -226,21 +276,30 @@ def validate_path(filename):
     ):
         raise HTTPException(400, "Blocked filename")
 
-    if ":" in normalized:
-        raise HTTPException(400, "Invalid path")
+    if ":" in normalized or "\x00" in normalized:
+        raise HTTPException(400, "Invalid filename")
 
     extension = Path(path.name).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             400,
-            f"Extension not allowed: {extension}"
+            f"File extension is not allowed: {extension}"
         )
 
     return str(path)
 
 
+def get_content_type(filename):
+
+    return (
+        mimetypes.guess_type(filename)[0]
+        or "application/octet-stream"
+    )
+
+
 def find_entry(files):
+
     preferred = [
         "index.html",
         "index.htm",
@@ -253,8 +312,9 @@ def find_entry(files):
             return candidate
 
     html_files = sorted(
-        path for path in files
-        if path.lower().endswith(
+        filename
+        for filename in files
+        if filename.lower().endswith(
             (".html", ".htm")
         )
     )
@@ -264,71 +324,173 @@ def find_entry(files):
 
     raise HTTPException(
         400,
-        "Project needs an HTML entry file"
+        "Project must contain an HTML entry file"
     )
 
 
-def content_type(filename):
-    return mimetypes.guess_type(filename)[0] or (
-        "application/octet-stream"
-    )
+def normalize_project_root(files):
+    """
+    Agar ZIP ichida bitta umumiy papka bo'lsa,
+    uning ichidagi fayllarni project root'ga chiqaradi.
+    """
+
+    if not files:
+        return files
+
+    first_parts = [
+        PurePosixPath(name).parts
+        for name in files
+    ]
+
+    if not first_parts:
+        return files
+
+    roots = {parts[0] for parts in first_parts}
+
+    if len(roots) != 1:
+        return files
+
+    root = next(iter(roots))
+
+    if any(len(parts) < 2 for parts in first_parts):
+        return files
+
+    normalized = {}
+
+    for filename, data in files.items():
+        parts = PurePosixPath(filename).parts
+        new_name = str(PurePosixPath(*parts[1:]))
+
+        if new_name:
+            normalized[new_name] = data
+
+    return normalized
 
 
-# =====================================================
-# BLOB STORAGE
-# =====================================================
+# =========================================================
+# VERCEL BLOB STORAGE
+# =========================================================
+
+def check_blob_token():
+
+    if not os.getenv("BLOB_READ_WRITE_TOKEN"):
+        raise HTTPException(
+            503,
+            "BLOB_READ_WRITE_TOKEN is not configured"
+        )
+
 
 async def save_blob(project_id, filename, data):
-    pathname = f"projects/{project_id}/{filename}"
 
-    result = await blob.put_blob(
-        pathname,
-        data,
-        access="public",
-        content_type=content_type(filename),
-        allow_overwrite=True
+    check_blob_token()
+
+    pathname = (
+        f"projects/{project_id}/{filename}"
     )
 
-    return result.url
+    try:
+        result = await blob.put_blob(
+            pathname,
+            data,
+            access="public",
+            content_type=get_content_type(filename),
+            allow_overwrite=False
+        )
+
+        return result.url
+
+    except Exception as error:
+        print("BLOB UPLOAD ERROR:", str(error))
+
+        raise HTTPException(
+            502,
+            "Could not upload file to Vercel Blob"
+        )
 
 
 async def get_blob_data(url):
-    result = await blob.get_blob(
-        url,
-        access="public"
-    )
-    return result.body
+
+    check_blob_token()
+
+    try:
+        result = await blob.get_blob(
+            url,
+            access="public"
+        )
+
+        return result.body
+
+    except Exception as error:
+        print("BLOB DOWNLOAD ERROR:", str(error))
+
+        raise HTTPException(
+            502,
+            "Could not download project file"
+        )
 
 
 async def delete_blob_files(urls):
-    if urls:
-        await blob.delete_blob(urls)
+
+    check_blob_token()
+
+    if not urls:
+        return
+
+    try:
+        # Blob SDK bitta delete operatsiyasida
+        # 1000 tagacha obyekt qabul qiladi.
+        for index in range(0, len(urls), 1000):
+            batch = urls[index:index + 1000]
+
+            await blob.delete_blob(batch)
+
+    except Exception as error:
+        print("BLOB DELETE ERROR:", str(error))
+
+        raise HTTPException(
+            502,
+            "Could not delete project files from Blob"
+        )
 
 
-# =====================================================
+# =========================================================
 # ZIP EXTRACTION
-# =====================================================
+# =========================================================
 
 def extract_zip(data):
+
     extracted = {}
     total_size = 0
 
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = zipfile.ZipFile(
+            io.BytesIO(data)
+        )
+
     except zipfile.BadZipFile:
-        raise HTTPException(400, "Invalid ZIP file")
+        raise HTTPException(
+            400,
+            "Invalid ZIP file"
+        )
 
     with archive:
+
         entries = archive.infolist()
 
         if len(entries) > MAX_FILES:
-            raise HTTPException(400, "Too many ZIP files")
+            raise HTTPException(
+                400,
+                "ZIP contains too many files"
+            )
 
         for entry in entries:
+
             if entry.is_dir():
                 continue
 
-            filename = validate_path(entry.filename)
+            filename = validate_path(
+                entry.filename
+            )
 
             unix_mode = (
                 entry.external_attr >> 16
@@ -348,16 +510,30 @@ def extract_zip(data):
                     "Extracted project is too large"
                 )
 
-            extracted[filename] = archive.read(entry)
+            if filename in extracted:
+                raise HTTPException(
+                    400,
+                    "Duplicate file in ZIP"
+                )
 
-    return extracted
+            try:
+                extracted[filename] = archive.read(entry)
+
+            except Exception:
+                raise HTTPException(
+                    400,
+                    "Could not extract ZIP file"
+                )
+
+    return normalize_project_root(extracted)
 
 
-# =====================================================
-# PROJECT LIST
-# =====================================================
+# =========================================================
+# PROJECT RESPONSE
+# =========================================================
 
 def project_response(project):
+
     return {
         "id": project["id"],
         "name": project["name"],
@@ -369,10 +545,15 @@ def project_response(project):
     }
 
 
+# =========================================================
+# PROJECT LIST
+# =========================================================
+
 @app.get("/api/projects")
 async def list_projects(
     _: bool = Depends(require_admin)
 ):
+
     init_database()
 
     with database() as db:
@@ -391,9 +572,9 @@ async def list_projects(
     }
 
 
-# =====================================================
-# UPLOAD
-# =====================================================
+# =========================================================
+# UPLOAD PROJECT
+# =========================================================
 
 @app.post("/api/projects")
 @app.post("/api/projects/upload")
@@ -402,20 +583,38 @@ async def upload_project(
     files: list[UploadFile] = File(...),
     _: bool = Depends(require_admin)
 ):
+
     init_database()
+    check_blob_token()
 
     if not files:
-        raise HTTPException(400, "No files uploaded")
+        raise HTTPException(
+            400,
+            "No files uploaded"
+        )
 
     if len(files) > MAX_FILES:
-        raise HTTPException(400, "Too many files")
+        raise HTTPException(
+            400,
+            "Too many uploaded files"
+        )
 
     total_upload = 0
     extracted_files = {}
+    uploaded_urls = []
+
+    project_id = uuid.uuid4().hex
 
     try:
+
+        # ---------------------------------------------
+        # Read uploaded files
+        # ---------------------------------------------
+
         for uploaded in files:
+
             filename = uploaded.filename or ""
+
             data = await uploaded.read(
                 MAX_UPLOAD_SIZE + 1
             )
@@ -425,78 +624,115 @@ async def upload_project(
             if total_upload > MAX_UPLOAD_SIZE:
                 raise HTTPException(
                     413,
-                    "Upload exceeds 4 MB limit. "
-                    "Direct Blob uploads are required for larger files."
+                    "Upload exceeds the Vercel Function "
+                    "request size limit. Use direct Blob "
+                    "client uploads for larger ZIP files."
                 )
 
             if filename.lower().endswith(".zip"):
+
                 zip_contents = extract_zip(data)
-                extracted_files.update(zip_contents)
+
+                for path, content in zip_contents.items():
+
+                    if path in extracted_files:
+                        raise HTTPException(
+                            400,
+                            "Duplicate project filename"
+                        )
+
+                    extracted_files[path] = content
+
             else:
+
                 safe_path = validate_path(filename)
+
+                if safe_path in extracted_files:
+                    raise HTTPException(
+                        400,
+                        "Duplicate project filename"
+                    )
+
                 extracted_files[safe_path] = data
 
         if not extracted_files:
-            raise HTTPException(400, "Project is empty")
+            raise HTTPException(
+                400,
+                "Project is empty"
+            )
 
         if len(extracted_files) > MAX_FILES:
-            raise HTTPException(400, "Too many extracted files")
+            raise HTTPException(
+                400,
+                "Too many project files"
+            )
+
+        # ---------------------------------------------
+        # Find entry file
+        # ---------------------------------------------
 
         entry_file = find_entry(extracted_files)
-        project_id = uuid.uuid4().hex
 
         project_name = (
-            Path(name).name.strip() or "Untitled Game"
+            Path(name).name.strip()
+            or "Untitled Game"
         )[:100]
 
-        uploaded_urls = []
+        # ---------------------------------------------
+        # Upload to Vercel Blob
+        # ---------------------------------------------
 
-        try:
-            for filename, data in extracted_files.items():
-                url = await save_blob(
-                    project_id,
-                    filename,
-                    data
+        for filename, data in extracted_files.items():
+
+            url = await save_blob(
+                project_id,
+                filename,
+                data
+            )
+
+            uploaded_urls.append({
+                "filename": filename,
+                "url": url,
+                "content_type": get_content_type(filename)
+            })
+
+        # ---------------------------------------------
+        # Save database records
+        # ---------------------------------------------
+
+        with database() as db:
+
+            db.execute("""
+                INSERT INTO projects (
+                    id,
+                    name,
+                    entry_file,
+                    status
                 )
+                VALUES (%s, %s, %s, %s)
+            """, (
+                project_id,
+                project_name,
+                entry_file,
+                "stopped"
+            ))
 
-                uploaded_urls.append(
-                    (filename, url, content_type(filename))
-                )
+            for item in uploaded_urls:
 
-            with database() as db:
                 db.execute("""
-                    INSERT INTO projects (
-                        id, name, entry_file, status
+                    INSERT INTO project_files (
+                        project_id,
+                        file_path,
+                        blob_url,
+                        content_type
                     )
                     VALUES (%s, %s, %s, %s)
                 """, (
                     project_id,
-                    project_name,
-                    entry_file,
-                    "stopped"
+                    item["filename"],
+                    item["url"],
+                    item["content_type"]
                 ))
-
-                for filename, url, mime in uploaded_urls:
-                    db.execute("""
-                        INSERT INTO project_files (
-                            project_id,
-                            file_path,
-                            blob_url,
-                            content_type
-                        )
-                        VALUES (%s, %s, %s, %s)
-                    """, (
-                        project_id,
-                        filename,
-                        url,
-                        mime
-                    ))
-
-        except Exception:
-            await delete_blob_files([
-                item[1] for item in uploaded_urls
-            ])
-            raise
 
         return {
             "success": True,
@@ -512,23 +748,45 @@ async def upload_project(
             }
         }
 
+    except Exception:
+
+        # Agar upload yoki database xatosi bo'lsa,
+        # Blob'dagi yuklangan fayllarni tozalash.
+
+        try:
+            if uploaded_urls:
+                await delete_blob_files([
+                    item["url"]
+                    for item in uploaded_urls
+                ])
+        except Exception as cleanup_error:
+            print(
+                "UPLOAD CLEANUP ERROR:",
+                str(cleanup_error)
+            )
+
+        raise
+
     finally:
+
         for uploaded in files:
             await uploaded.close()
 
 
-# =====================================================
-# START
-# =====================================================
+# =========================================================
+# START PROJECT
+# =========================================================
 
 @app.post("/api/projects/{project_id}/start")
 async def start_project(
     project_id: str,
     _: bool = Depends(require_admin)
 ):
+
     project = get_project(project_id)
 
     with database() as db:
+
         file = db.execute("""
             SELECT id
             FROM project_files
@@ -540,7 +798,10 @@ async def start_project(
         )).fetchone()
 
         if not file:
-            raise HTTPException(404, "Entry file not found")
+            raise HTTPException(
+                404,
+                "Entry file not found"
+            )
 
         db.execute("""
             UPDATE projects
@@ -555,18 +816,20 @@ async def start_project(
     }
 
 
-# =====================================================
-# STOP
-# =====================================================
+# =========================================================
+# STOP PROJECT
+# =========================================================
 
 @app.post("/api/projects/{project_id}/stop")
 async def stop_project(
     project_id: str,
     _: bool = Depends(require_admin)
 ):
+
     get_project(project_id)
 
     with database() as db:
+
         db.execute("""
             UPDATE projects
             SET status = 'stopped'
@@ -579,29 +842,48 @@ async def stop_project(
     }
 
 
-# =====================================================
-# DELETE
-# =====================================================
+# =========================================================
+# DELETE PROJECT
+# =========================================================
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(
     project_id: str,
     _: bool = Depends(require_admin)
 ):
+
     get_project(project_id)
 
+    # ---------------------------------------------
+    # Find all Blob files
+    # ---------------------------------------------
+
     with database() as db:
+
         rows = db.execute("""
             SELECT blob_url
             FROM project_files
             WHERE project_id = %s
         """, (project_id,)).fetchall()
 
-    urls = [row["blob_url"] for row in rows]
+    urls = [
+        row["blob_url"]
+        for row in rows
+    ]
+
+    # ---------------------------------------------
+    # Delete Blob files first
+    # ---------------------------------------------
 
     await delete_blob_files(urls)
 
+    # ---------------------------------------------
+    # Delete database project
+    # project_files are removed by CASCADE
+    # ---------------------------------------------
+
     with database() as db:
+
         db.execute("""
             DELETE FROM projects
             WHERE id = %s
@@ -613,16 +895,20 @@ async def delete_project(
     }
 
 
-# =====================================================
-# PLAY
-# =====================================================
+# =========================================================
+# PROJECT FILE LOOKUP
+# =========================================================
 
 async def find_project_file(project_id, filename):
+
     get_project(project_id)
 
     with database() as db:
+
         result = db.execute("""
-            SELECT blob_url, content_type
+            SELECT
+                blob_url,
+                content_type
             FROM project_files
             WHERE project_id = %s
             AND file_path = %s
@@ -632,13 +918,21 @@ async def find_project_file(project_id, filename):
         )).fetchone()
 
     if not result:
-        raise HTTPException(404, "File not found")
+        raise HTTPException(
+            404,
+            "Project file not found"
+        )
 
     return result
 
 
+# =========================================================
+# PLAY PROJECT
+# =========================================================
+
 @app.get("/play/{project_id}/")
 async def play_project(project_id: str):
+
     project = get_project(project_id)
 
     result = await find_project_file(
@@ -646,11 +940,16 @@ async def play_project(project_id: str):
         project["entry_file"]
     )
 
-    data = await get_blob_data(result["blob_url"])
+    data = await get_blob_data(
+        result["blob_url"]
+    )
 
     return Response(
         content=data,
-        media_type="text/html"
+        media_type="text/html",
+        headers={
+            "Cache-Control": "public, max-age=60"
+        }
     )
 
 
@@ -659,6 +958,7 @@ async def play_project_file(
     project_id: str,
     file_path: str
 ):
+
     filename = validate_path(file_path)
 
     result = await find_project_file(
@@ -666,40 +966,52 @@ async def play_project_file(
         filename
     )
 
-    data = await get_blob_data(result["blob_url"])
+    data = await get_blob_data(
+        result["blob_url"]
+    )
 
     return Response(
         content=data,
-        media_type=result["content_type"]
+        media_type=result["content_type"],
+        headers={
+            "Cache-Control": "public, max-age=60"
+        }
     )
 
 
-# =====================================================
-# HEALTH
-# =====================================================
+# =========================================================
+# HEALTH CHECK
+# =========================================================
 
 @app.get("/api/health")
 async def health():
+
     return {
         "status": "online",
         "service": "VEXORYN STUDIOS Admin API",
-        "version": "3.0.0"
+        "version": "4.0.0"
     }
 
 
-# =====================================================
-# FRONTEND
-# =====================================================
+# =========================================================
+# ROOT
+# =========================================================
 
 @app.get("/")
 async def root():
+
     return RedirectResponse("/admin/")
 
 
 @app.get("/admin")
 async def admin_redirect():
+
     return RedirectResponse("/admin/")
 
+
+# =========================================================
+# ADMIN FRONTEND
+# =========================================================
 
 app.mount(
     "/admin",
