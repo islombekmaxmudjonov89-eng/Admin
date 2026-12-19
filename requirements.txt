@@ -3,4 +3,4 @@ uvicorn
 python-multipart
 itsdangerous
 psycopg[binary]
-vercel-blob>=0.5,<0.6
+vercel-blob>=0.6.3,<0.7
