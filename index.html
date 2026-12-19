@@ -1,0 +1,119 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VEXORYN — Admin Panel</title>
+    <link rel="stylesheet" href="./stlye.css">
+</head>
+<body>
+    <div id="loginScreen" class="login-screen">
+        <div class="login-card">
+            <div class="logo">VEXORYN<span>.</span></div>
+            <p class="eyebrow">STUDIO CONTROL CENTER</p>
+            <h1>ADMIN LOGIN</h1>
+            <p class="muted">Sign in to manage your games.</p>
+
+            <form id="loginForm">
+                <label>ADMIN PASSWORD</label>
+                <input id="password" type="password" placeholder="Enter password" required>
+                <button class="primary-btn" type="submit">SIGN IN <span>→</span></button>
+                <p id="loginError" class="error"></p>
+            </form>
+        </div>
+    </div>
+
+    <div id="dashboard" class="dashboard hidden">
+        <aside class="sidebar">
+            <div class="logo">VEXORYN<span>.</span></div>
+            <p class="side-label">WORKSPACE</p>
+            <a class="side-link active" href="#">▦ &nbsp; Dashboard</a>
+            <a class="side-link" href="#uploadSection">＋ &nbsp; Upload Game</a>
+            <div class="sidebar-bottom">
+                <span class="status-dot"></span>
+                SERVER CONNECTED
+                <button id="logoutBtn" class="logout-btn">LOG OUT ↗</button>
+            </div>
+        </aside>
+
+        <main class="main">
+            <header class="topbar">
+                <div>
+                    <p class="eyebrow">VEXORYN STUDIOS / CONTROL</p>
+                    <h1>Dashboard</h1>
+                </div>
+                <div class="admin-tag">ADMINISTRATOR</div>
+            </header>
+
+            <section class="stats">
+                <div class="stat-card">
+                    <p>TOTAL PROJECTS</p>
+                    <h2 id="totalProjects">0</h2>
+                </div>
+                <div class="stat-card">
+                    <p>RUNNING GAMES</p>
+                    <h2 id="runningProjects">0</h2>
+                </div>
+                <div class="stat-card">
+                    <p>STUDIO</p>
+                    <h2 class="orange">ONLINE</h2>
+                </div>
+            </section>
+
+            <section id="uploadSection" class="panel upload-panel">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">NEW PROJECT</p>
+                        <h2>Upload your game</h2>
+                    </div>
+                    <span class="step-number">01 / UPLOAD</span>
+                </div>
+
+                <form id="uploadForm">
+                    <label>GAME NAME</label>
+                    <input id="gameName" type="text" placeholder="Example: Shadow Strike" required maxlength="60">
+
+                    <label>GAME FILES</label>
+                    <div class="drop-zone" id="dropZone">
+                        <div class="upload-icon">↑</div>
+                        <h3>Drop your files here</h3>
+                        <p>Upload HTML, CSS, JS files or a ZIP project</p>
+                        <label class="file-label" for="gameFiles">SELECT FILES</label>
+                        <input id="gameFiles" type="file" multiple accept=".html,.css,.js,.zip,.png,.jpg,.jpeg,.webp,.svg,.mp3,.wav,.ogg,.json,.webmanifest,.woff,.woff2,.ttf">
+                        <p id="fileNames" class="file-names">No files selected</p>
+                    </div>
+
+                    <p class="hint">
+                        ZIP tavsiya qilinadi. ZIP ichida asosiy fayl <b>index.html</b> deb nomlansin.
+                        CSS, JS va assetlar nisbiy yo‘llar bilan bog‘langan bo‘lishi kerak.
+                    </p>
+
+                    <button class="primary-btn" type="submit" id="buildBtn">
+                        BUILD &amp; RUN <span>→</span>
+                    </button>
+                    <p id="uploadMessage" class="message"></p>
+                </form>
+            </section>
+
+            <section class="panel">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">YOUR PROJECTS</p>
+                        <h2>Game Library</h2>
+                    </div>
+                    <button id="refreshBtn" class="secondary-btn">↻ REFRESH</button>
+                </div>
+
+                <div id="gamesList" class="games-list">
+                    <p class="muted">Loading projects...</p>
+                </div>
+            </section>
+
+            <footer>VEXORYN STUDIOS <span>•</span> ADMIN PANEL</footer>
+        </main>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
